@@ -7506,8 +7506,9 @@ class OverseerImpl implements AgentHooks {
   #autoApprovable(record: ActionRecord & {type: "action"}): boolean {
     let chatId = record.caller.from !== "hook" ? record.caller.chatId : undefined;
     let meta = chatId === undefined ? undefined : this.storage.chatMeta.get(chatId);
+    // A collaborator's own action runs with their account, so only they may resolve it.
     return meta !== undefined && actionBranch(record) !== null &&
-        record.description.autoApprovable === true &&
+        record.observerProfileId === undefined && record.description.autoApprovable === true &&
         (this.chatMode(meta) === "auto" || this.#reviewRule(record) !== undefined);
   }
 
@@ -8019,6 +8020,9 @@ class OverseerImpl implements AgentHooks {
         (record.heldForReview === true || (record.heldForReview === "unlessRule" &&
             !this.#ruleFor(gatekeeperId, record.description)));
     for (let record of this.#branchList(gatekeeperId, null, true)) {
+      // A collaborator's own action runs with their account and only they may resolve it, so
+      // staging neither applies it nor lets it act as a manual gate for the others.
+      if (record.observerProfileId !== undefined) continue;
       if (this.#deciding.has(record.id) || held(record)) break;
       if (this.#awaitsSave(record)) continue;
       items.push({
