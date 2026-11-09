@@ -14317,7 +14317,8 @@ class OverseerImpl implements AgentHooks {
             // would delete it moments later); see #withObserverGatekeeperLock.
             await this.#withObserverGatekeeperLock(observerId, gk.id, async () => {
               try {
-                await (await this.getGatekeeperFacet(gk.id)).addObserver(observerId, verifier);
+                await (await this.getGatekeeperFacet(gk.id)).addObserver(
+                    observerId, verifier, grant === "workspace" ? "workspace" : "gadget");
               } catch (err) {
                 denials.add(gk.id);
                 throw err;
