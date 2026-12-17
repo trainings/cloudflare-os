@@ -592,7 +592,8 @@ function makeHandle(args: HandleArgs): ModelHandle {
         // either with a quick request. Managed-effort Anthropic models must use adaptive
         // thinking, so select their lowest effort; other Anthropic models disable it (or omit
         // the unsupported off setting). For OpenAI Responses, passing no reasoningEffort disables
-        // reasoning.
+        // reasoning. Workers AI's Gemma 4 26B enables thinking by default and ignores
+        // `reasoning_effort: "none"`, so disable it via pi's `samplingParams`.
         ...(thinking
             ? (args.reasoning === undefined
                 ? apiExtras
@@ -600,7 +601,10 @@ function makeHandle(args: HandleArgs): ModelHandle {
             : args.model.api === "anthropic-messages"
                 ? (anthropicCompat?.supportsMidConvoEffort === true
                     ? { effort: "low" } : { thinkingEnabled: false })
-                : {}),
+                : args.model.provider === "cloudflare-workers-ai" &&
+                    args.model.id === "@cf/google/gemma-4-26b-a4b-it"
+                    ? { samplingParams: { chat_template_kwargs: { enable_thinking: false } } }
+                    : {}),
         ...options,
         ...(fetch !== undefined ? { fetch } : {}),
         ...(args.apiKey !== undefined ? { apiKey: args.apiKey } : {}),
@@ -625,7 +629,8 @@ function makeHandle(args: HandleArgs): ModelHandle {
         onPayload: async (payload, payloadModel) => {
           const replaced = await options.onPayload?.(payload, payloadModel);
           const bridged = bridgePdfAttachments(args.model.api, replaced ?? payload) ?? replaced;
-          const signed = signGeminiFunctionCalls(args.model, bridged ?? payload) ?? bridged;
+          const grouped = groupGeminiFunctionResponses(args.model, bridged ?? payload) ?? bridged;
+          const signed = signGeminiFunctionCalls(args.model, grouped ?? payload) ?? grouped;
           if (options.cacheRetention === "none") return signed;
           const split = splitSystemPrompt(args.model, transcript, signed ?? payload);
           const final = split === undefined
@@ -745,6 +750,40 @@ function cappedForResend(model: Model<Api>, payload: unknown)
 const hasEnabledThinking = (payload: object): boolean =>
     "thinking" in payload && typeof payload.thinking === "object" && payload.thinking !== null &&
     "type" in payload.thinking && payload.thinking.type === "enabled";
+
+// pi puts Gemini 2.5's tool-result images in user turns of their own, after each function response,
+// so the responses to parallel calls end up split by them, which Google rejects. This moves the
+// responses of consecutive user turns into the first, ahead of the images, without moving any
+// across a model turn or changing their order.
+function groupGeminiFunctionResponses(model: Model<Api>, payload: unknown): object | undefined {
+  if (model.api !== "google-generative-ai" || typeof payload !== "object" || payload === null ||
+      !("contents" in payload) || !Array.isArray(payload.contents)) {
+    return undefined;
+  }
+  const isResponse = (part: unknown): boolean =>
+      typeof part === "object" && part !== null && "functionResponse" in part;
+  let responseTurn: { parts: unknown[] } | undefined;
+  let grouped = false;
+  const contents = payload.contents.flatMap((content: unknown) => {
+    if (typeof content !== "object" || content === null || !("role" in content) ||
+        content.role !== "user" || !("parts" in content) || !Array.isArray(content.parts)) {
+      responseTurn = undefined;
+      return [content];
+    }
+    const responses = content.parts.filter(isResponse);
+    if (responses.length === 0) return [content];
+    const rest = content.parts.filter(part => !isResponse(part));
+    const remainder = rest.length ? [{ ...content, parts: rest }] : [];
+    if (responseTurn) {
+      responseTurn.parts.push(...responses);
+      grouped = true;
+      return remainder;
+    }
+    responseTurn = { ...content, parts: [...responses] };
+    return [responseTurn, ...remainder];
+  });
+  return grouped ? { ...payload, contents } : undefined;
+}
 
 // Gemini 3 rejects a request whose current turn holds a function call without a thought signature.
 // The synthetic calls history replay adds (see makeReplayObservation in agent.ts) have none, nor do

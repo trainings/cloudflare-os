@@ -1,5 +1,5 @@
-import { Dialog, Switch } from '@cloudflare/kumo'
-import { X, ShieldCheck } from '@phosphor-icons/react'
+import { Dialog, Input, Switch } from '@cloudflare/kumo'
+import { ArrowsClockwise, WarningCircle, X, ShieldCheck } from '@phosphor-icons/react'
 import { useEffect, useMemo, useState } from 'react'
 import {
   AccountDescription,
@@ -28,6 +28,9 @@ interface ConnectConnectorModalProps {
   onConfirm?: (resourceTypeIds?: string[]) => void
   accountDescription?: AccountDescription
   credentialsValid?: boolean
+  reconnecting?: boolean
+  onReconnect?: () => void
+  onCancelReconnect?: () => void
   disconnecting?: boolean
   onDisconnect?: () => void
   grantedResourceTypeIds?: string[]
@@ -36,6 +39,9 @@ interface ConnectConnectorModalProps {
   onEnsureResources?: (resourceTypeIds: string[]) => void
   // Resource type IDs currently being granted (shows a busy state on the relevant toggle).
   ensuringResourceTypeIds?: string[]
+  // Connect mode, for a vendor with `accountPerResource`: the resources that already have an
+  // account, shown as connected and not offered again.
+  connectedResourceTypeIds?: string[]
 }
 
 export default function ConnectConnectorModal({
@@ -52,12 +58,16 @@ export default function ConnectConnectorModal({
   onConfirm,
   accountDescription,
   credentialsValid = true,
+  reconnecting = false,
+  onReconnect,
+  onCancelReconnect,
   disconnecting = false,
   onDisconnect,
   grantedResourceTypeIds,
   grantedResourceUrlPatterns,
   onEnsureResources,
   ensuringResourceTypeIds = [],
+  connectedResourceTypeIds = [],
 }: ConnectConnectorModalProps) {
   const granted = getGrantedResourceTypeIds(
     { grantedResourceTypeIds, grantedResourceUrlPatterns }, supportedResources)
@@ -72,6 +82,9 @@ export default function ConnectConnectorModal({
   )
   const granular = grantableResources.length > 0
   const grantableKey = grantableResources.map(getResourceTypeId).join(',')
+  // Each resource has its own account and its own sign-in, so they are picked from a searchable
+  // list and connected one after another; nothing is preselected.
+  const perResource = !isManage && granular && Boolean(vendorDescription.accountPerResource)
 
   const isGranted = (resourceTypeId: string) =>
     granted === undefined ||
@@ -79,10 +92,18 @@ export default function ConnectConnectorModal({
 
   const [confirmingDisconnect, setConfirmingDisconnect] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [query, setQuery] = useState('')
+  const [started, setStarted] = useState(false)
+  // Resources whose sign-in has been opened. The account arrives later through the accounts
+  // subscription, so until then they must not count as still to do. Ticking one again retries it.
+  const [requested, setRequested] = useState<Set<string>>(new Set())
 
   useEffect(() => {
     if (!open) return
     setConfirmingDisconnect(false)
+    setQuery('')
+    setStarted(false)
+    setRequested(new Set())
   }, [open])
 
   const grantedKey = (granted ?? []).join(',')
@@ -96,13 +117,25 @@ export default function ConnectConnectorModal({
             .filter((p) => isGranted(p)),
         ),
       )
+    } else if (perResource) {
+      setSelected(new Set())
     } else {
       setSelected(new Set(grantableResources.map(getResourceTypeId)))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, isManage, grantableKey, grantedKey])
+  }, [open, isManage, perResource, grantableKey, grantedKey])
 
-  const noneSelected = granular && selected.size === 0
+  const connectedSet = new Set(connectedResourceTypeIds)
+  const pendingConnectIds = perResource
+    ? [...selected].filter((id) => !connectedSet.has(id) && !requested.has(id))
+    : []
+  const allConnected = perResource && started && pendingConnectIds.length === 0
+  const noneSelected = granular && (perResource ? pendingConnectIds.length === 0 : selected.size === 0)
+  const normalizedQuery = query.trim().toLowerCase()
+  const visibleResources = perResource && normalizedQuery
+    ? supportedResources.filter((r) =>
+        `${r.title} ${r.description}`.toLowerCase().includes(normalizedQuery))
+    : supportedResources
 
   const pendingTypeIds = isManage
     ? [...selected].filter((p) => !isGranted(p))
@@ -110,6 +143,12 @@ export default function ConnectConnectorModal({
   const hasPending = pendingTypeIds.length > 0
 
   function toggleResource(resourceTypeId: string, checked: boolean) {
+    setRequested((prev) => {
+      if (!prev.has(resourceTypeId)) return prev
+      const next = new Set(prev)
+      next.delete(resourceTypeId)
+      return next
+    })
     setSelected((prev) => {
       const next = new Set(prev)
       if (checked) next.add(resourceTypeId)
@@ -119,7 +158,7 @@ export default function ConnectConnectorModal({
   }
 
   function handleAddResources() {
-    if (hasPending) onEnsureResources?.(pendingTypeIds)
+    if (hasPending && !busy) onEnsureResources?.(pendingTypeIds)
   }
 
   function discardPending() {
@@ -134,6 +173,17 @@ export default function ConnectConnectorModal({
 
   function handleConfirm() {
     if (!onConfirm) return
+    if (perResource) {
+      // One sign-in popup at a time: the next click continues with whatever is still unconnected.
+      if (allConnected) {
+        onOpenChange(false)
+        return
+      }
+      setStarted(true)
+      setRequested((prev) => new Set(prev).add(pendingConnectIds[0]!))
+      onConfirm([pendingConnectIds[0]!])
+      return
+    }
     if (granular) {
       const allSelected = selected.size === grantableResources.length
       onConfirm(allSelected ? undefined : [...selected])
@@ -155,6 +205,8 @@ export default function ConnectConnectorModal({
     accountDescription?.uniqueName ??
     'Connected'
 
+  const canReconnect = isManage && !autoProvisions && Boolean(onReconnect)
+
   const headerTitle = isManage
     ? vendorDescription.displayName
     : `Connect ${vendorDescription.displayName}`
@@ -167,12 +219,10 @@ export default function ConnectConnectorModal({
         }`}
         aria-hidden
       />
-      <span className="truncate">
-        {credentialsValid
-          ? accountDescription?.uniqueName
-            ? `${accountDisplayName} / ${accountDescription.uniqueName}`
-            : accountDisplayName
-          : 'Credentials expired; reconnect from the Gatekeepers page'}
+      <span className="min-w-0 break-words">
+        {accountDescription?.uniqueName
+          ? `${accountDisplayName} / ${accountDescription.uniqueName}`
+          : accountDisplayName}
       </span>
     </div>
   ) : (
@@ -183,7 +233,7 @@ export default function ConnectConnectorModal({
     )
   )
 
-  const busy = connecting || disconnecting
+  const busy = connecting || disconnecting || reconnecting
 
   // Resource icon helper shared by every resource row.
   function resourceIcon(resource?: SupportedResource) {
@@ -245,6 +295,21 @@ export default function ConnectConnectorModal({
         </div>
 
         <div className="new-gatekeeper-scroll-balanced min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {isManage && !credentialsValid && (
+            <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-kumo-danger/30 bg-kumo-danger-tint/40 px-3.5 py-3 text-[12px] leading-[17px] tracking-[-0.2px]">
+              <WarningCircle size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-danger" />
+              <div className="min-w-0">
+                <p className="m-0 font-medium text-kumo-danger">
+                  This connection has expired.
+                </p>
+                <p className="mt-0.5 mb-0 text-kumo-subtle">
+                  Reconnect to restore access for all Gadgets using this account without having to
+                  disconnect and re-add them.
+                </p>
+              </div>
+            </div>
+          )}
+
           {vendorDescription.description && (
             <p className="text-[13px] leading-[19px] font-normal tracking-[-0.25px] text-kumo-default">
               {vendorDescription.description}
@@ -260,8 +325,17 @@ export default function ConnectConnectorModal({
                     : 'Resources to enable'
                   : 'What this gatekeeper can do'}
               </h3>
+              {perResource && (
+                <Input
+                  className="mb-2 w-full"
+                  aria-label="Search resources"
+                  placeholder="Search…"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              )}
               <ul className="space-y-2">
-                {supportedResources.map((resource) => {
+                {visibleResources.map((resource) => {
                   const grantable = Boolean(resource.grantable)
                   const granted = isManage && grantable && isGranted(getResourceTypeId(resource))
                   const ensuring = ensuringResourceTypeIds.includes(
@@ -270,7 +344,8 @@ export default function ConnectConnectorModal({
                   const checked =
                     grantable &&
                     (selected.has(getResourceTypeId(resource)) || ensuring)
-                  const disabled = isManage && (granted || ensuring)
+                  const alreadyConnected = perResource && connectedSet.has(getResourceTypeId(resource))
+                  const disabled = (isManage && (granted || ensuring || busy)) || alreadyConnected
                   return (
                     <li
                       key={getResourceTypeId(resource)}
@@ -285,7 +360,12 @@ export default function ConnectConnectorModal({
                           {resource.description}
                         </p>
                       </div>
-                      {grantable && (
+                      {alreadyConnected && (
+                        <span className="shrink-0 text-[12px] font-medium text-kumo-success">
+                          Connected
+                        </span>
+                      )}
+                      {grantable && !alreadyConnected && (
                         <Switch
                           size="sm"
                           className="shrink-0"
@@ -340,11 +420,19 @@ export default function ConnectConnectorModal({
             <div className="mt-5 rounded-lg border border-kumo-line bg-kumo-elevated px-4 py-3 text-[12px] leading-[17px] font-normal tracking-[-0.2px] text-kumo-subtle">
               This account can be used by Gadgets you connect it to. Shared users must have the
               required permissions before they can access those connected resources.
+              {canReconnect && credentialsValid && (
+                <>
+                  {' '}
+                  {granular
+                    ? <>To add permissions, enable resources above. Use <span className="font-medium text-kumo-default">Reconnect</span> to re-authorize while keeping existing Gadget bindings; authorize with the same account and permissions to keep them working.</>
+                    : <>Use <span className="font-medium text-kumo-default">Reconnect</span> to re-authorize while keeping existing Gadget bindings; authorize with the same account and permissions to keep them working.</>}
+                </>
+              )}
             </div>
           )}
         </div>
 
-        <div className="shrink-0 flex items-center justify-between gap-3 border-t border-kumo-line bg-kumo-base px-5 py-3">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-t border-kumo-line bg-kumo-base px-5 py-3">
           {isManage && confirmingDisconnect ? (
             <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-default">
               Disconnect {vendorDescription.displayName}? Gadgets using this will lose access.
@@ -353,14 +441,23 @@ export default function ConnectConnectorModal({
             <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
               {pendingTypeIds.length} resource{pendingTypeIds.length === 1 ? '' : 's'} to add
             </p>
+          ) : isManage ? (
+            <WorkshopButton
+              tone="danger"
+              onClick={handleDisconnect}
+              disabled={busy || ensuringBusy}
+              className="!h-9"
+            >
+              Disconnect
+            </WorkshopButton>
           ) : !isManage && granular && noneSelected ? (
             <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
-              Select at least one resource to continue.
+              {started ? 'Every selected resource is connected.' : 'Select at least one resource to continue.'}
             </p>
           ) : (
             <span aria-hidden />
           )}
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             {isManage ? (
               <>
                 {confirmingDisconnect ? (
@@ -383,13 +480,13 @@ export default function ConnectConnectorModal({
                   </>
                 ) : hasPending ? (
                   <>
-                    <WorkshopButton onClick={discardPending} disabled={ensuringBusy} className="!h-9">
+                    <WorkshopButton onClick={discardPending} disabled={ensuringBusy || busy} className="!h-9">
                       Cancel
                     </WorkshopButton>
                     <WorkshopButton
                       tone="primary"
                       onClick={handleAddResources}
-                      disabled={ensuringBusy}
+                      disabled={ensuringBusy || busy}
                       className="min-w-[140px]"
                     >
                       {ensuringBusy
@@ -399,21 +496,30 @@ export default function ConnectConnectorModal({
                   </>
                 ) : (
                   <>
-                    <Dialog.Close
-                      render={(props) => (
-                        <WorkshopButton {...props} className="!h-9">
-                          Close
-                        </WorkshopButton>
-                      )}
-                    />
-                    <WorkshopButton
-                      tone="danger"
-                      onClick={handleDisconnect}
-                      disabled={disconnecting}
-                      className="!h-9"
-                    >
-                      Disconnect
-                    </WorkshopButton>
+                    {reconnecting && onCancelReconnect ? (
+                      <WorkshopButton onClick={onCancelReconnect} className="!h-9">
+                        Cancel reconnect
+                      </WorkshopButton>
+                    ) : (
+                      <Dialog.Close
+                        render={(props) => (
+                          <WorkshopButton {...props} disabled={busy} className="!h-9">
+                            Close
+                          </WorkshopButton>
+                        )}
+                      />
+                    )}
+                    {canReconnect && (
+                      <WorkshopButton
+                        tone={credentialsValid ? 'secondary' : 'primary'}
+                        onClick={onReconnect}
+                        disabled={busy || ensuringBusy}
+                        className="!h-9"
+                      >
+                        <ArrowsClockwise size={14} weight="bold" />
+                        {reconnecting ? 'Opening...' : 'Reconnect'}
+                      </WorkshopButton>
+                    )}
                   </>
                 )}
               </>
@@ -433,10 +539,20 @@ export default function ConnectConnectorModal({
                 <WorkshopButton
                   tone="primary"
                   onClick={handleConfirm}
-                  disabled={connecting || (granular && noneSelected)}
+                  disabled={connecting || (granular && noneSelected && !allConnected)}
                   className="min-w-[140px]"
                 >
-                  {autoProvisions
+                  {perResource
+                    ? allConnected
+                      ? 'Done'
+                      : connecting
+                      ? 'Opening...'
+                      : started
+                      ? `Connect next (${pendingConnectIds.length} left)`
+                      : pendingConnectIds.length > 1
+                      ? `Connect ${pendingConnectIds.length} (one at a time)`
+                      : `Continue to ${vendorDescription.displayName}`
+                    : autoProvisions
                     ? connecting
                       ? 'Adding...'
                       : `Add ${vendorDescription.displayName}`

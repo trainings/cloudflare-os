@@ -59,6 +59,51 @@ export default {
 };
 `
 
+// A gatekeeper as its own Worker, as in production: a facet that makes the calls an MCP facet makes
+// on a collaborator's account verifier, and that verifier. The approval queue the facet is handed,
+// and what the queue returns, then cross a real Worker-to-Worker RPC boundary, which a facet in the
+// test's own isolate never exercises (observer-scope-restart.test.ts).
+const observerProbe = `
+import { WorkerEntrypoint } from "cloudflare:workers";
+const ENDPOINT = "https://example.com/mcp";
+const GENERATION = 3;
+function expectCall(endpoint, generation) {
+  if (endpoint !== ENDPOINT || (generation !== undefined && generation !== GENERATION)) {
+    throw new Error("unexpected arguments: " + endpoint + " " + generation);
+  }
+}
+export class FakeMcpVerifier extends WorkerEntrypoint {
+  async getAccountObjectId() { return "account-alice"; }
+  async verifyEndpoint(endpoint) { expectCall(endpoint); }
+  async getConnection(endpoint) {
+    expectCall(endpoint);
+    return { authorization: "Bearer " + endpoint, sessionId: null, generation: GENERATION };
+  }
+  async assertConnectionCurrent(endpoint, generation) { expectCall(endpoint, generation); }
+  async setMcpSessionId(endpoint, generation, previous, next) {
+    expectCall(endpoint, generation);
+    return previous === null && next === "session-1";
+  }
+  async noteCredentialsExpired(endpoint, generation) { expectCall(endpoint, generation); }
+}
+export class ProbeFacet extends WorkerEntrypoint {
+  async startSession(queue) {
+    const verifier = await queue.getObserverVerifier();
+    return {
+      accountId: await verifier.getAccountObjectId(),
+      connection: await verifier.getConnection(ENDPOINT),
+      stored: await verifier.setMcpSessionId(ENDPOINT, GENERATION, null, "session-1"),
+      checks: [
+        await verifier.verifyEndpoint(ENDPOINT),
+        await verifier.assertConnectionCurrent(ENDPOINT, GENERATION),
+        await verifier.noteCredentialsExpired(ENDPOINT, GENERATION),
+      ],
+    };
+  }
+}
+export default { fetch() { return new Response("observer probe"); } };
+`
+
 /**
  * Tests run inside workerd (via `@cloudflare/vitest-plugin`) so they exercise the same runtime APIs as
  * production -- e.g. Uint8Array.toHex/fromHex and crypto.subtle used by the sharing module. Most
@@ -77,8 +122,17 @@ export default defineConfig({
         // `allow_irrevocable_stub_storage` as in cloudflare.config.ts: the user DO persists account stubs.
         compatibilityFlags: ['experimental', 'nodejs_compat', 'allow_irrevocable_stub_storage'],
         streamingTails: ['span-recorder'],
-        serviceBindings: { SPAN_RECORDER: { name: 'span-recorder', entrypoint: 'SpanRecorder' } },
+        serviceBindings: {
+          SPAN_RECORDER: { name: 'span-recorder', entrypoint: 'SpanRecorder' },
+          TEST_MCP_VERIFIER: { name: 'observer-probe', entrypoint: 'FakeMcpVerifier' },
+          TEST_PROBE_FACET: { name: 'observer-probe', entrypoint: 'ProbeFacet' },
+        },
         workers: [{
+          name: 'observer-probe',
+          modules: true,
+          script: observerProbe,
+          compatibilityDate: COMPATIBILITY_DATE,
+        }, {
           name: 'span-recorder',
           modules: true,
           script: spanRecorder,
@@ -91,12 +145,15 @@ export default defineConfig({
           PUBLIC_BASE_URL: 'https://workshop.example/',
           // The deployment admin of the admin-view suites.
           ADMINS: ['deployment-admin@example.test'],
+          // Feedback reports on, as `pnpm dev-server` has them; a suite turns them off in its env.
+          FEEDBACK_REPORTS: 'on',
           ...process.env.FAST_CHECK_SEED ? { FAST_CHECK_SEED: process.env.FAST_CHECK_SEED } : {},
         },
         // The overseer loads gadget code through this, so a test can run a real gadget facet.
         workerLoaders: { LOADER: {} },
-        // Where a blueprint's content is published to and read back from.
-        r2Buckets: ['BLUEPRINT_CONTENT'],
+        // Where a blueprint's content is published to and read back from, and where the images
+        // of feedback reports are kept.
+        r2Buckets: ['BLUEPRINT_CONTENT', 'FEEDBACK_IMAGES'],
         durableObjects: {
           TEST_OVERSEER: { className: 'OverseerDurableObject', useSQLite: true },
           TEST_USER: { className: 'UserDurableObject', useSQLite: true },
@@ -104,12 +161,16 @@ export default defineConfig({
           // Never addressed by name: a binding is what puts the class in `ctx.exports`, from
           // which the overseer instantiates it (with props) as one of its own facets.
           TEST_AGENT_SPAWNER: { className: 'AgentSpawnerGatekeeper', useSQLite: true },
+          TEST_ADMIN_GATEKEEPER: { className: 'AdminGatekeeper', useSQLite: true },
           TEST_REPLICA_GIT_SOURCE: { className: 'ReplicaGitSource', useSQLite: true },
           TEST_USER_DIRECTORY: { className: 'UserDirectoryDurableObject', useSQLite: true },
           // Likewise only reached through `ctx.exports`, by the overseer deleting a blueprint.
           TEST_ADMIN_SETTINGS: { className: 'AdminSettings', useSQLite: true },
           // The Overseer and AdminSettings also reach it through `ctx.exports`.
           TEST_ADMIN_AUDIT: { className: 'AdminAuditDurableObject', useSQLite: true },
+          // Addressed by name in its own suite; it asks AdminSettings for its retention through
+          // `ctx.exports`.
+          TEST_FEEDBACK_REPORTS: { className: 'FeedbackReportsDurableObject', useSQLite: true },
           TEST_GATEKEEPER_USER_PICKER: { className: 'GatekeeperUserPickerTestHooks', useSQLite: true },
         },
       },
