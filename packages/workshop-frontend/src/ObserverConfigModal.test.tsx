@@ -260,7 +260,7 @@ describe('ObserverConfigModal account selection', () => {
     ) {
       return fakeApi([], {
         connectAccount,
-        subscribeConnectedAccounts: (subscriber: ConnectedAccountsSubscriber) => {
+        subscribeConnectedAccounts: vi.fn((subscriber: ConnectedAccountsSubscriber) => {
           for (const entry of accountEntries) {
             subscriber.add(entry.id, account(entry.id, entry.resource.urlPattern).description,
               { ...VENDOR, accountPerResource: true } as VendorDescription,
@@ -268,7 +268,7 @@ describe('ObserverConfigModal account selection', () => {
           }
           subscriber.ready()
           return Object.assign(Promise.resolve({ [Symbol.dispose]() {} }), { [Symbol.dispose]() {} })
-        },
+        }),
       }, [SERVER_A, SERVER_B])
     }
 
