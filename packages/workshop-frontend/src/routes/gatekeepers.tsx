@@ -20,6 +20,7 @@ import {
   AccountDescription,
   SupportedResource,
   VendorDescription,
+  getResourceTypeId,
 } from '@gadgets/workshop-shared/gatekeeper'
 import { GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
 import { useDocumentTitle } from '../useDocumentTitle'
@@ -625,7 +626,9 @@ function ConnectorsPage() {
         setCanCancelConnect(!!nativeApp()?.authentication)
         await openConnectWindow(flow, authenticatedApi, cancellation.signal)
       }
-      handleCloseModal()
+      // A vendor that connects its resources one account at a time keeps the dialog open for the
+      // next one; the dialog closes itself when the user is done.
+      if (!activeVendor?.description.accountPerResource) handleCloseModal()
     } catch (err) {
       if (err instanceof AuthPopupCancelledError) return
       console.error('Failed to connect account:', err)
@@ -763,6 +766,14 @@ function ConnectorsPage() {
           supportedResources: activeAccount.supportedResources,
         }
       : undefined
+
+  const connectedResourceTypeIds = useMemo(
+    () => activeVendor?.description.accountPerResource
+      ? accounts.filter((a) => a.vendorId === activeVendor.id)
+          .flatMap((a) => a.supportedResources.map(getResourceTypeId))
+      : [],
+    [accounts, activeVendor],
+  )
 
   // True when the active vendor is an ambient gatekeeper (no OAuth flow, so no reconnect).
   const isTargetAmbient = !!activeVendor?.description.autoProvisionsAccount
@@ -957,6 +968,7 @@ function ConnectorsPage() {
           grantedResourceUrlPatterns={activeAccount?.accountDescription.grantedResourceUrlPatterns}
           onEnsureResources={handleEnsureResources}
           ensuringResourceTypeIds={ensuringResourceTypeIds}
+          connectedResourceTypeIds={connectedResourceTypeIds}
           disconnecting={disconnecting}
           onDisconnect={handleDisconnect}
           onOpenChange={(open) => {

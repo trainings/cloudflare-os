@@ -239,6 +239,62 @@ describe('ObserverConfigModal account selection', () => {
     expect(rendered.querySelectorAll('[data-testid="account-select"]')).toHaveLength(1)
   })
 
+  describe('a vendor with one account per resource', () => {
+    const SERVER_A: SupportedResource = {
+      urlPattern: 'https://mcp.test/mcp/a', title: 'A', description: 'Server A', grantable: true,
+    }
+    const SERVER_B: SupportedResource = {
+      urlPattern: 'https://mcp.test/mcp/b', title: 'B', description: 'Server B', grantable: true,
+    }
+    const needFor = (gatekeeperId: number, resource: SupportedResource): ObserverBindingNeed => ({
+      gatekeeperId,
+      vendorId: 'google',
+      resourceTitle: resource.title,
+      resourceUrl: `${resource.urlPattern}#tool=x`,
+    })
+
+    // Each account lists only its own server, as the catalog gatekeeper reports it.
+    function catalogApi(
+      accountEntries: { id: number; resource: SupportedResource }[],
+      connectAccount = vi.fn<(vendorId: string, ids?: string[]) => Promise<ConnectFlowStart>>(),
+    ) {
+      return fakeApi([], {
+        connectAccount,
+        subscribeConnectedAccounts: (subscriber: ConnectedAccountsSubscriber) => {
+          for (const entry of accountEntries) {
+            subscriber.add(entry.id, account(entry.id, entry.resource.urlPattern).description,
+              { ...VENDOR, accountPerResource: true } as VendorDescription,
+              [entry.resource], true, 'google')
+          }
+          subscriber.ready()
+          return Object.assign(Promise.resolve({ [Symbol.dispose]() {} }), { [Symbol.dispose]() {} })
+        },
+      }, [SERVER_A, SERVER_B])
+    }
+
+    it("does not offer another server's account for a binding", async () => {
+      const rendered = await render([], {
+        api: catalogApi([{ id: 1, resource: SERVER_A }]),
+        needs: [needFor(2, SERVER_B)],
+      })
+
+      expect(rendered.textContent).not.toContain('Using your account')
+      expect(findButton(rendered, 'Connect')).toBeDefined()
+      expect(findButton(rendered, 'Verify and open')?.disabled).toBe(true)
+    })
+  })
+
+  it('keeps offering an ordinary vendor\'s account when no resource pattern matches the binding', async () => {
+    const rendered = await render([account(1, 'dan@cloudflare.com')], {
+      needs: [{ ...NEED, resourceUrl: 'https://sheets.google.com/unrelated' }],
+      api: fakeApi([account(1, 'dan@cloudflare.com')], {}, [
+        DOC_RESOURCE, { ...DOC_RESOURCE, urlPattern: 'https://mail.google.com/*' },
+      ]),
+    })
+
+    expect(rendered.textContent).toContain('dan@cloudflare.com')
+  })
+
   it.each([true, false])('requests the observer scope when connecting a new account (connectable: %s)', async connectable => {
     const connectAccount = vi.fn<
       (vendorId: string, resourceUrlPatterns?: string[]) => Promise<ConnectFlowStart>

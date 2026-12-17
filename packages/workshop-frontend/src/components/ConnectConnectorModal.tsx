@@ -1,4 +1,4 @@
-import { Dialog, Switch } from '@cloudflare/kumo'
+import { Dialog, Input, Switch } from '@cloudflare/kumo'
 import { ArrowsClockwise, WarningCircle, X, ShieldCheck } from '@phosphor-icons/react'
 import { useEffect, useMemo, useState } from 'react'
 import {
@@ -39,6 +39,9 @@ interface ConnectConnectorModalProps {
   onEnsureResources?: (resourceTypeIds: string[]) => void
   // Resource type IDs currently being granted (shows a busy state on the relevant toggle).
   ensuringResourceTypeIds?: string[]
+  // Connect mode, for a vendor with `accountPerResource`: the resources that already have an
+  // account, shown as connected and not offered again.
+  connectedResourceTypeIds?: string[]
 }
 
 export default function ConnectConnectorModal({
@@ -64,6 +67,7 @@ export default function ConnectConnectorModal({
   grantedResourceUrlPatterns,
   onEnsureResources,
   ensuringResourceTypeIds = [],
+  connectedResourceTypeIds = [],
 }: ConnectConnectorModalProps) {
   const granted = getGrantedResourceTypeIds(
     { grantedResourceTypeIds, grantedResourceUrlPatterns }, supportedResources)
@@ -78,6 +82,9 @@ export default function ConnectConnectorModal({
   )
   const granular = grantableResources.length > 0
   const grantableKey = grantableResources.map(getResourceTypeId).join(',')
+  // Each resource has its own account and its own sign-in, so they are picked from a searchable
+  // list and connected one after another; nothing is preselected.
+  const perResource = !isManage && granular && Boolean(vendorDescription.accountPerResource)
 
   const isGranted = (resourceTypeId: string) =>
     granted === undefined ||
@@ -85,10 +92,18 @@ export default function ConnectConnectorModal({
 
   const [confirmingDisconnect, setConfirmingDisconnect] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [query, setQuery] = useState('')
+  const [started, setStarted] = useState(false)
+  // Resources whose sign-in has been opened. The account arrives later through the accounts
+  // subscription, so until then they must not count as still to do. Ticking one again retries it.
+  const [requested, setRequested] = useState<Set<string>>(new Set())
 
   useEffect(() => {
     if (!open) return
     setConfirmingDisconnect(false)
+    setQuery('')
+    setStarted(false)
+    setRequested(new Set())
   }, [open])
 
   const grantedKey = (granted ?? []).join(',')
@@ -102,13 +117,25 @@ export default function ConnectConnectorModal({
             .filter((p) => isGranted(p)),
         ),
       )
+    } else if (perResource) {
+      setSelected(new Set())
     } else {
       setSelected(new Set(grantableResources.map(getResourceTypeId)))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, isManage, grantableKey, grantedKey])
+  }, [open, isManage, perResource, grantableKey, grantedKey])
 
-  const noneSelected = granular && selected.size === 0
+  const connectedSet = new Set(connectedResourceTypeIds)
+  const pendingConnectIds = perResource
+    ? [...selected].filter((id) => !connectedSet.has(id) && !requested.has(id))
+    : []
+  const allConnected = perResource && started && pendingConnectIds.length === 0
+  const noneSelected = granular && (perResource ? pendingConnectIds.length === 0 : selected.size === 0)
+  const normalizedQuery = query.trim().toLowerCase()
+  const visibleResources = perResource && normalizedQuery
+    ? supportedResources.filter((r) =>
+        `${r.title} ${r.description}`.toLowerCase().includes(normalizedQuery))
+    : supportedResources
 
   const pendingTypeIds = isManage
     ? [...selected].filter((p) => !isGranted(p))
@@ -116,6 +143,12 @@ export default function ConnectConnectorModal({
   const hasPending = pendingTypeIds.length > 0
 
   function toggleResource(resourceTypeId: string, checked: boolean) {
+    setRequested((prev) => {
+      if (!prev.has(resourceTypeId)) return prev
+      const next = new Set(prev)
+      next.delete(resourceTypeId)
+      return next
+    })
     setSelected((prev) => {
       const next = new Set(prev)
       if (checked) next.add(resourceTypeId)
@@ -140,6 +173,17 @@ export default function ConnectConnectorModal({
 
   function handleConfirm() {
     if (!onConfirm) return
+    if (perResource) {
+      // One sign-in popup at a time: the next click continues with whatever is still unconnected.
+      if (allConnected) {
+        onOpenChange(false)
+        return
+      }
+      setStarted(true)
+      setRequested((prev) => new Set(prev).add(pendingConnectIds[0]!))
+      onConfirm([pendingConnectIds[0]!])
+      return
+    }
     if (granular) {
       const allSelected = selected.size === grantableResources.length
       onConfirm(allSelected ? undefined : [...selected])
@@ -281,8 +325,17 @@ export default function ConnectConnectorModal({
                     : 'Resources to enable'
                   : 'What this gatekeeper can do'}
               </h3>
+              {perResource && (
+                <Input
+                  className="mb-2 w-full"
+                  aria-label="Search resources"
+                  placeholder="Search…"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              )}
               <ul className="space-y-2">
-                {supportedResources.map((resource) => {
+                {visibleResources.map((resource) => {
                   const grantable = Boolean(resource.grantable)
                   const granted = isManage && grantable && isGranted(getResourceTypeId(resource))
                   const ensuring = ensuringResourceTypeIds.includes(
@@ -291,7 +344,8 @@ export default function ConnectConnectorModal({
                   const checked =
                     grantable &&
                     (selected.has(getResourceTypeId(resource)) || ensuring)
-                  const disabled = isManage && (granted || ensuring || busy)
+                  const alreadyConnected = perResource && connectedSet.has(getResourceTypeId(resource))
+                  const disabled = (isManage && (granted || ensuring || busy)) || alreadyConnected
                   return (
                     <li
                       key={getResourceTypeId(resource)}
@@ -306,7 +360,12 @@ export default function ConnectConnectorModal({
                           {resource.description}
                         </p>
                       </div>
-                      {grantable && (
+                      {alreadyConnected && (
+                        <span className="shrink-0 text-[12px] font-medium text-kumo-success">
+                          Connected
+                        </span>
+                      )}
+                      {grantable && !alreadyConnected && (
                         <Switch
                           size="sm"
                           className="shrink-0"
@@ -393,7 +452,7 @@ export default function ConnectConnectorModal({
             </WorkshopButton>
           ) : !isManage && granular && noneSelected ? (
             <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
-              Select at least one resource to continue.
+              {started ? 'Every selected resource is connected.' : 'Select at least one resource to continue.'}
             </p>
           ) : (
             <span aria-hidden />
@@ -480,10 +539,20 @@ export default function ConnectConnectorModal({
                 <WorkshopButton
                   tone="primary"
                   onClick={handleConfirm}
-                  disabled={connecting || (granular && noneSelected)}
+                  disabled={connecting || (granular && noneSelected && !allConnected)}
                   className="min-w-[140px]"
                 >
-                  {autoProvisions
+                  {perResource
+                    ? allConnected
+                      ? 'Done'
+                      : connecting
+                      ? 'Opening...'
+                      : started
+                      ? `Connect next (${pendingConnectIds.length} left)`
+                      : pendingConnectIds.length > 1
+                      ? `Connect ${pendingConnectIds.length} (one at a time)`
+                      : `Continue to ${vendorDescription.displayName}`
+                    : autoProvisions
                     ? connecting
                       ? 'Adding...'
                       : `Add ${vendorDescription.displayName}`

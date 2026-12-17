@@ -12,7 +12,7 @@ import {
   AccountDescription,
   VendorDescription,
   SupportedResource,
-  resolveRequestedResource,
+  resolveRequestedResource, matchesResourceUrlPattern,
   getResourceTypeId, getGrantedResourceTypeIds,
 } from '@gadgets/workshop-shared/gatekeeper'
 import { WorkshopButton } from './components/WorkshopControls'
@@ -68,6 +68,22 @@ function requiredResourceTypeIds(
 function missingResourceTypeIds(account: AccountInfo, required: string[]): string[] {
   const granted = getGrantedResourceTypeIds(account.description, account.supportedResources)
   return granted === undefined ? required : required.filter(typeId => !granted.includes(typeId))
+}
+
+// Whether an account can serve the binding's resource. A vendor with `accountPerResource` (the MCP
+// catalog) mints one account per resource, so offering every account of the vendor would let a user
+// verify against an account for a different server: `resolveRequestedResource` falls back to an
+// account's only resource when nothing matches, which would make that account look sufficient.
+// Every other vendor's accounts are interchangeable here.
+function accountCoversResource(account: AccountInfo, need: ObserverBindingNeed): boolean {
+  if (!account.vendor.accountPerResource || !need.resourceUrl) return true
+  const resources = account.supportedResources
+  if (resources.length === 0 || resources.some(r => r.urlPattern === 'https://*')) return true
+  return resources.some(r => matchesResourceUrlPattern(r.urlPattern, need.resourceUrl!))
+}
+
+function accountsForNeed(accounts: Map<number, AccountInfo>, need: ObserverBindingNeed): AccountInfo[] {
+  return [...accounts.values()].filter(a => a.vendorId === need.vendorId && accountCoversResource(a, need))
 }
 
 // The text links under a vendor's account picker share one row layout: icon, gap, label.
@@ -286,7 +302,7 @@ export default function ObserverConfigModal({
       let changed = false
       const next = { ...prev }
       for (const need of needs) {
-        const matching = [...accounts.values()].filter(a => a.vendorId === need.vendorId)
+        const matching = accountsForNeed(accounts, need)
         const failedHere = need.failure && accounts.has(need.failure.accountId) ? need.failure.accountId : undefined
         const failedInVendor = needs.find(other =>
           other.vendorId === need.vendorId && other.failure && accounts.has(other.failure.accountId))?.failure?.accountId
@@ -444,7 +460,8 @@ export default function ObserverConfigModal({
           ) : (
             <div className="flex flex-col gap-4">
               {[...vendorGroups].map(([vendorId, group]) => {
-                const matching = [...accounts.values()].filter(a => a.vendorId === vendorId)
+                const matching = [...accounts.values()].filter(a => a.vendorId === vendorId &&
+                    group.some(need => accountCoversResource(a, need)))
                 const vendor = matching[0]?.vendor ?? vendorsById.get(vendorId)?.description
                 const vendorName = vendor?.displayName || vendorId || 'service'
                 const failures = group.flatMap(need => need.failure ? [{ need, failure: need.failure }] : [])
