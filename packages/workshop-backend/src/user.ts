@@ -2754,6 +2754,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   // Per-vendor dedup of concurrent provisionAmbientAccount() calls — same DO-input-gate race as
   // #ensureAccountsPromise (see its comment below), e.g. a double-click on "Add". Cleared on completion.
   #provisionPromises = new Map<string, Promise<void>>();
+  // Accounts whose gatekeeper was asked for grant metadata and reported none (or failed), so a
+  // vendor that never reports grants isn't asked again on every subscription. Cleared on eviction.
+  #grantMetadataAsked = new Set<number>();
 
   /**
    * Opt into an ambient gatekeeper on demand: mint its connected account for this user (no OAuth).
@@ -3041,6 +3044,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
     let connectedAccounts = this.storage.connectedAccounts;
     let vendors = this.vendors;
+    let grantMetadataAsked = this.#grantMetadataAsked;
 
     subscriber = subscriber.dup();  // keep stub after return
 
@@ -3137,10 +3141,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       // that missing metadata from the live account description so Gatekeepers that now report
       // their grants can update existing accounts without reconnecting. Keep the persisted account
       // description as a fallback if the Gatekeeper is slow or cannot be reached. What it reports is
-      // stored, so later subscriptions don't ask again.
+      // stored; an account that reports nothing is not asked again until this object restarts.
       let accountDescription = record.description;
       if (accountDescription.grantedResourceUrlPatterns === undefined &&
+          !grantMetadataAsked.has(record.id) &&
           supportedResources.some(resource => resource.grantable)) {
+        grantMetadataAsked.add(record.id);
         try {
           let currentDescription =
               await withTimeout(record.account.describe(), GRANT_METADATA_TIMEOUT_MS);

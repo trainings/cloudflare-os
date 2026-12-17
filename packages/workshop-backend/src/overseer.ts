@@ -9408,6 +9408,8 @@ class OverseerImpl implements AgentHooks {
       return;
     }
 
+    // Excludes a concurrent approval or rejection of the same action, as for the owner's decision.
+    using _decision = this.claimDecision(id);
     let gatekeeper = await this.getGatekeeperFacet(action.gatekeeperId);
     await gatekeeper.rejectAction(action.action);
     action.state = "rejected";
@@ -17057,7 +17059,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     // Legacy adoption scans chat history, so close the single KV cursor before adopting or awaiting.
     let pending = [...this.impl.storage.actions.pendingByGatekeeper.get(gatekeeperId)];
     for (let record of pending) {
-      if (record.type === "action" && record.caller.from === "agent" &&
+      // A collaborator's action is theirs to decide, and their decision resumes the turn.
+      if (record.type === "action" && record.observerProfileId === undefined &&
+          record.caller.from === "agent" &&
           record.description.awaitDecision &&
           !this.impl.storage.activeAgents.get(record.caller.chatId)) {
         profile ??= await this.#getClientProfile();
