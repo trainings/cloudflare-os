@@ -88,6 +88,16 @@ export type VendorDescription = {
    * everyone shares, and its state stays shared.
    */
   perViewerAccount?: boolean;
+
+  /**
+   * True if each connected account is tied to exactly one of the vendor's grantable resources
+   * (its `supportedResources` lists only that one), as in a catalog of independent servers that
+   * each sign in separately. The Workshop then lets the user pick several resources at once and
+   * connects them one account at a time, and offers a viewer only the accounts that cover the
+   * resource a Gadget needs. Defaults to false: one account covers whichever resources it was
+   * granted.
+   */
+  accountPerResource?: boolean;
 }
 
 /**
