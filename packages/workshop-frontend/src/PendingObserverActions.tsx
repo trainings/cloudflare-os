@@ -13,7 +13,7 @@ import { useResolveAction } from './useResolveAction'
  * The server scopes the list to that session, and an approved write goes out with their own
  * connected account, so this is the only place anyone can decide it.
  */
-export function PendingObserverActions({ overseer }: { overseer: RpcStub<Overseer> }) {
+export const PendingObserverActions = ({ overseer }: { overseer: RpcStub<Overseer> }) => {
   const { pending } = useActions(overseer)
   const [processing, setProcessing] = useState<Set<number>>(() => new Set())
   const { resolveAction, creationAccountModal } = useResolveAction(overseer, setProcessing)

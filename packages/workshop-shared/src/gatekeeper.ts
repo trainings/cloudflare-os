@@ -1884,8 +1884,9 @@ export interface ObserverMcpAccount {
 export interface ApprovalQueue extends ObservationAuthorizer {
   /**
    * Returns a stub for the connected account the authenticated observer chose for this binding,
-   * for observer-scoped requests. A missing result means this caller has no observer account (for
-   * example, the owner or an agent session).
+   * for observer-scoped requests, including an agent run started by or for that collaborator. A
+   * missing result means this caller has no observer account (for example, the owner, or an agent
+   * run with no collaborator behind it).
    *
    * This is not the `GatekeeperUserVerifier` that `addObserver` receives for the same observer: a
    * native `Fetcher` cannot be returned through the Workshop's validated RPC, so the Workshop hands
