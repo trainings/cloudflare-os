@@ -63,6 +63,19 @@ function requiredResourceTypeIds(
   return resolved.ok && resolved.resource.grantable ? [getResourceTypeId(resolved.resource)] : []
 }
 
+// What an account must already have been granted to verify the binding. A vendor with
+// `accountPerResource` has none: choosing the account for the resource is the grant, and there is no
+// access to widen afterwards. Connecting such an account still names its resource (see
+// `requiredResourceTypeIds`).
+function requiredGrantTypeIds(
+  need: ObserverBindingNeed,
+  vendor: GatekeeperVendorInfo | undefined,
+  account?: AccountInfo,
+): string[] {
+  if (account?.vendor.accountPerResource ?? vendor?.description.accountPerResource) return []
+  return requiredResourceTypeIds(need, vendor, account)
+}
+
 // Older account records may not list which resources were granted. Ask the gatekeeper to check
 // instead of assuming the account has access.
 function missingResourceTypeIds(account: AccountInfo, required: string[]): string[] {
@@ -290,6 +303,10 @@ export default function ObserverConfigModal({
   const requiredForGroup = (group: ObserverBindingNeed[], account?: AccountInfo) => [
     ...new Set(group.flatMap(need => requiredResourceTypeIds(need, vendorsById.get(need.vendorId), account))),
   ]
+  // What the chosen account must already have been granted: see requiredGrantTypeIds.
+  const requiredGrantForGroup = (group: ObserverBindingNeed[], account?: AccountInfo) => [
+    ...new Set(group.flatMap(need => requiredGrantTypeIds(need, vendorsById.get(need.vendorId), account))),
+  ]
 
   // ── keep choices in sync with the available accounts ──────────────────────────
   // Default each connection to its vendor's first matching account, and drop a choice whose account
@@ -358,7 +375,7 @@ export default function ObserverConfigModal({
   }
 
   const handleGrantResourceAccess = async (group: ObserverBindingNeed[], account: AccountInfo) => {
-    const missing = missingResourceTypeIds(account, requiredForGroup(group, account))
+    const missing = missingResourceTypeIds(account, requiredGrantForGroup(group, account))
     if (missing.length === 0) return
     setGranting(account.id)
     try {
@@ -402,7 +419,7 @@ export default function ObserverConfigModal({
     return id === undefined ? undefined : accounts.get(id)
   }
   const accountSatisfies = (group: ObserverBindingNeed[], account: AccountInfo | undefined) =>
-    !!account?.credentialsValid && missingResourceTypeIds(account, requiredForGroup(group, account)).length === 0
+    !!account?.credentialsValid && missingResourceTypeIds(account, requiredGrantForGroup(group, account)).length === 0
   const allSatisfied = needs.every(need => accountSatisfies([need], accountFor(need)))
 
   // The vendor's picker sets every one of its connections to one account.
@@ -564,7 +581,7 @@ export default function ObserverConfigModal({
                               account={account}
                               label={byAccount.size > 1 ? accountLabel(account, accountId) : undefined}
                               resourceCount={assigned.length}
-                              missing={missingResourceTypeIds(account, requiredForGroup(assigned, account))}
+                              missing={missingResourceTypeIds(account, requiredGrantForGroup(assigned, account))}
                               refused={assigned.some(need => need.failure?.accountId === accountId)}
                               granting={granting === accountId}
                               reconnecting={reconnecting === accountId}

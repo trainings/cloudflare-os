@@ -282,6 +282,16 @@ describe('ObserverConfigModal account selection', () => {
       expect(findButton(rendered, 'Connect')).toBeDefined()
       expect(findButton(rendered, 'Verify and open')?.disabled).toBe(true)
     })
+
+    it('does not ask for a grant on a catalog account that reports none', async () => {
+      const rendered = await render([], {
+        api: catalogApi([{ id: 1, resource: SERVER_A }]),
+        needs: [needFor(1, SERVER_A)],
+      })
+
+      expect(rendered.textContent).not.toContain('Grant the access needed')
+      expect(findButton(rendered, 'Verify and open')?.disabled).toBe(false)
+    })
   })
 
   it('keeps offering an ordinary vendor\'s account when no resource pattern matches the binding', async () => {
