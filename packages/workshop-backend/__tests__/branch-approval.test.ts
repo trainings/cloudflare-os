@@ -1728,7 +1728,7 @@ describe("gadgets", () => {
       vi.spyOn(impl, "getGadgetFacet").mockResolvedValue({} as never);
       await impl.startGatekeeperSession({type: "gadget", id: 11}, AGENT_A);
       expect(branchGadgets(impl, 1)).toEqual([11]);
-      expect(impl.getGadgetFacet).toHaveBeenCalledWith(11, 1);
+      expect(impl.getGadgetFacet).toHaveBeenCalledWith(11, 1, undefined, undefined);
 
       // So does its export of one.
       await impl.startGatekeeperSession({type: "exports", id: 10}, AGENT_A);

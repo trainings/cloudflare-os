@@ -116,7 +116,7 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
 
   async getSupportedResources() {
     this.#record("getSupportedResources");
-    return [];
+    return this.ctx.props.grants ? [{ urlPattern: "https://example.com/:id", grantable: true }] : [];
   }
 
   async describe(): Promise<AccountDescription> {
@@ -133,10 +133,6 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
       uniqueName: this.ctx.props.name,
       ...(this.ctx.props.providesUi ? { providesUi: { title: this.ctx.props.name } } : {}),
     };
-  }
-
-  async getSupportedResources(): Promise<unknown[]> {
-    return this.ctx.props.grants ? [{ urlPattern: "https://example.com/:id", grantable: true }] : [];
   }
 
   async revoke(): Promise<void> {

@@ -71,8 +71,8 @@ describe("observer verifier loopbacks", () => {
         impl: any, access: (profileId: string) => unknown = () => ({role: "use"}),
         makeVerifier: () => unknown = () => ({})) {
       seedGatekeeper(impl, 1);
-      impl.storage.observers.put({profileId: "alice", observerId: "obs-a", accountChoices: {1: 10}});
-      impl.storage.observers.put({profileId: "bob", observerId: "obs-b", accountChoices: {1: 20}});
+      impl.storage.observers.put({profileId: "alice", observerId: "obs-a", accountChoices: {1: {accountId: 10}}});
+      impl.storage.observers.put({profileId: "bob", observerId: "obs-b", accountChoices: {1: {accountId: 20}}});
       impl.getSharingManager = async () => ({getEffectiveAccess: access});
       let asked: Array<[string, number, string]> = [];
       impl.users = {
@@ -742,7 +742,7 @@ describe("restarting sessions when verification scope widens", () => {
     seedGadget(impl, 100);
     impl.bindWorkpiece(100, "DB", 1);
     impl.storage.observers.put(
-        { profileId: "alice", observerId: "obs-1", accountChoices: { 1: 10 } });
+        { profileId: "alice", observerId: "obs-1", accountChoices: { 1: { accountId: 10 } } });
     let admissions: unknown[] = [];
     impl.getGatekeeperFacet = () => ({
       addObserver: async (_id: string, _verifier: unknown, admission?: unknown) => {

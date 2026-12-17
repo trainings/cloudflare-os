@@ -4676,7 +4676,7 @@ class OverseerImpl implements AgentHooks {
   proposedChangesChanged(chatId: number) {
     for (let [facetName, runningChatId] of this.#runningChatIds) {
       if (runningChatId === chatId) {
-        this.ctx.facets.abort(this.gadgetFacetName(gadgetId), gadgetRestartError(
+        this.ctx.facets.abort(facetName, gadgetRestartError(
             "Gadget restarted because the proposed changes changed."));
       }
     }
@@ -7579,9 +7579,9 @@ class OverseerImpl implements AgentHooks {
       let through = this.storage.gatekeepers.get(action.gatekeeperId)?.leftoversThrough;
       let branch = (current.type === "action" && current.moving) || through === undefined ||
           action.id <= through ? null : actionBranch(current);
-      for (let [gadgetId, chatId] of this.#runningChatIds) {
+      for (let [facetName, chatId] of this.#runningChatIds) {
         if (branch === null || (chatId !== null && branch === `chat:${chatId}`)) {
-          this.ctx.facets.abort(this.gadgetFacetName(gadgetId), new Error(
+          this.ctx.facets.abort(facetName, new Error(
               "Gadget restarted because a change it was built on was denied."));
         }
       }
@@ -9403,7 +9403,7 @@ class OverseerImpl implements AgentHooks {
     }
 
     if (approve) {
-      await this.applyPendingAction(action, resolvedBy, false);
+      await this.applyPendingAction(action, resolvedBy);
       this.ctx.waitUntil(this.drainAutoApprovals(action.gatekeeperId));
       return;
     }
@@ -14721,7 +14721,7 @@ class OverseerImpl implements AgentHooks {
       throw new Error("This Gadget session is no longer authorized.");
     }
 
-    const accountId = record.accountChoices[gatekeeperId];
+    const accountId = record.accountChoices[gatekeeperId]?.accountId ?? undefined;
     const gatekeeper = this.storage.gatekeepers.get(gatekeeperId);
     const vendorId = gatekeeper?.creationSpec.type === "gatekeeper"
       ? gatekeeper.creationSpec.vendorId
