@@ -260,7 +260,7 @@ describe('ObserverConfigModal account selection', () => {
     ) {
       return fakeApi([], {
         connectAccount,
-        subscribeConnectedAccounts: vi.fn((subscriber: ConnectedAccountsSubscriber) => {
+        subscribeConnectedAccounts: vi.fn<(subscriber: ConnectedAccountsSubscriber) => Promise<{ [Symbol.dispose](): void }>>((subscriber) => {
           for (const entry of accountEntries) {
             subscriber.add(entry.id, account(entry.id, entry.resource.urlPattern).description,
               { ...VENDOR, accountPerResource: true } as VendorDescription,
